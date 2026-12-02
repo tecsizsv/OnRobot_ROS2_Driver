@@ -1,13 +1,17 @@
 #include "onrobot_driver/rg_hardware_interface.hpp"
 #include "pluginlib/class_list_macros.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include <cmath>
+#include <limits>
+#include <algorithm>
 
 namespace rg_hardware_interface
 {
 
     RGHardwareInterface::RGHardwareInterface()
         : finger_width_state_(0.0),
-          finger_width_command_(0.0)
+          finger_width_command_(0.0),
+          last_sent_command_(std::numeric_limits<double>::quiet_NaN())
     {
     }
 
@@ -112,7 +116,18 @@ namespace rg_hardware_interface
             // Get the starting width of the gripper.
             finger_width_state_ = gripper_->getWidthWithOffset();
             // Set the command to the current state to avoid moving to 0.0 at start.
-            finger_width_command_ = finger_width_state_;
+            // finger_width_command_ = finger_width_state_;
+            finger_width_command_ = std::clamp(finger_width_state_, 0.0, 0.099);
+            last_sent_command_ = finger_width_command_;
+            RCLCPP_INFO(
+                rclcpp::get_logger("RGHardwareInterface"),
+                "Width: %.6f m, Width with offset: %.6f m, Offset: %.6f m",
+                gripper_->getWidth(),
+                finger_width_state_,
+                gripper_->getFingertipOffset()
+            );
+
+            gripper_->getStatusAndPrint();
         }
         catch (const std::exception &e)
         {
@@ -167,7 +182,7 @@ namespace rg_hardware_interface
     }
 
     hardware_interface::return_type RGHardwareInterface::read(const rclcpp::Time &,
-                                                              const rclcpp::Duration &)
+                                                              const rclcpp::Duration &period)
     {
         std::lock_guard<std::mutex> lock(hw_interface_mutex_);
         if (!gripper_)
@@ -178,6 +193,42 @@ namespace rg_hardware_interface
         try
         {
             finger_width_state_ = gripper_->getWidthWithOffset();
+            // Read gripper status at approximately 10 Hz.
+            status_elapsed_s_ += period.seconds();
+
+            if (status_elapsed_s_ >= 0.1)
+            {
+                status_elapsed_s_ = 0.0;
+
+                auto status = gripper_->getStatus();
+
+                // Log only when the status changes.
+                if (status != last_gripper_status_)
+                {
+                    if (status.size() >= 7 && status[0] != -1)
+                    {
+                        RCLCPP_INFO(
+                            rclcpp::get_logger("RGHardwareInterface"),
+                            "RG status: busy=%d, grip_detected=%d, "
+                            "switch_1=%d, circuit_1=%d, "
+                            "switch_2=%d, circuit_2=%d, "
+                            "any_switch=%d",
+                            status[0], status[1], status[2],
+                            status[3], status[4], status[5],
+                            status[6]
+                        );
+                    }
+                    else
+                    {
+                        RCLCPP_WARN(
+                            rclcpp::get_logger("RGHardwareInterface"),
+                            "Failed to read gripper status"
+                        );
+                    }
+
+                    last_gripper_status_ = status;
+                }
+        }
         }
         catch (const std::exception &e)
         {
@@ -196,9 +247,28 @@ namespace rg_hardware_interface
             RCLCPP_ERROR(rclcpp::get_logger("RGHardwareInterface"), "Gripper not initialised");
             return hardware_interface::return_type::ERROR;
         }
+
+        // Reject invalid commands.
+        if (!std::isfinite(finger_width_command_) ||
+            finger_width_command_ < 0.0 ||
+            finger_width_command_ > 0.1)
+        {
+            RCLCPP_ERROR(rclcpp::get_logger("RGHardwareInterface"),
+                        "Invalid gripper command: %f", finger_width_command_);
+            return hardware_interface::return_type::ERROR;
+        }
+
+        // Skip unchanged commands (resolution: 0.1 mm).
+        if (!std::isnan(last_sent_command_) &&
+            std::fabs(finger_width_command_ - last_sent_command_) < 1e-4)
+        {
+            return hardware_interface::return_type::OK;
+        }
+
         try
         {
             gripper_->moveGripper(finger_width_command_);
+            last_sent_command_ = finger_width_command_;
         }
         catch (const std::exception &e)
         {

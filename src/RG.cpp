@@ -295,7 +295,14 @@ float RG::getWidthWithOffset()
     {
         MB::ModbusResponse resp = sendRequest(req);
         uint16_t regValue = resp.registerValues().front().isReg() ? resp.registerValues().front().reg() : 0;
-        return (float)regValue / 10000.0f;
+        // return (float)regValue / 10000.0f;
+        float width = static_cast<int16_t>(regValue) / 10000.0f;
+        if (width < 0.0f && width >= -0.0015f)
+        {
+            width = 0.0f;
+        }
+
+        return width;
     }
     catch (const MB::ModbusException &)
     {

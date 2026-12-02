@@ -5,6 +5,7 @@
 #include <vector>
 #include <string>
 #include <mutex>
+#include <vector>
 
 #include "hardware_interface/actuator_interface.hpp"
 #include "hardware_interface/handle.hpp"
@@ -48,6 +49,9 @@ namespace rg_hardware_interface
         // Internal joint variable (position) in SI units (metres).
         double finger_width_state_;   // measured state (m)
         double finger_width_command_; // commanded position (m)
+        double last_sent_command_; // last sent command (m)
+        double status_elapsed_s_ = 0.0;
+        std::vector<int> last_gripper_status_;
 
         // Connection parameters from hardware_info.
         std::string onrobot_type_;
